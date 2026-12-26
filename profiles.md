@@ -294,6 +294,7 @@ even when a search returns nothing. The model sees the combined evidence, labele
 by destination block. It must use each result only in that block. Horizon checks
 the citation IDs against the results for that block, not the truth of the prose.
 Invalid output gets one correction attempt without repeating the searches.
+Invalid search arguments also get one correction attempt, before any search runs.
 
 The profile and output contract stay in the system message. The article,
 comments and tool results form a shared user-message prefix, followed by the
@@ -336,9 +337,10 @@ Tool arguments:
 - Results exclude the current URL and collapse repeated links, including
   translations and fragment/trailing-slash variants. Earlier background,
   historical callbacks, comments, and reference lists are not indexed as evidence.
-- Tokenization uses Latin words and overlapping two-character Chinese tokens.
-  It can match Chinese phrases without an extra segmenter, but does not infer
-  synonyms or cross-language equivalence. No matching terms means no results.
+- Tokenization uses whole words, and overlapping two-character tokens for Chinese,
+  Japanese, and Korean. It can match phrases in these languages without an extra
+  segmenter, but does not infer word forms, synonyms, or cross-language
+  equivalence. No matching terms means no results.
 
 The built-in `tech-news` profile uses history in its existing `background` block.
 Its prompt requires a direct predecessor, follow-up, or concrete change, limits
