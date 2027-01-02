@@ -66,6 +66,11 @@ uv run horizon-wizard
 | `-c`, `--config PATH` | `<data-dir>/config.json` | Path to config file |
 | `-l`, `--log-level LEVEL` | `WARNING` | Logging level (DEBUG/INFO/WARNING/ERROR/CRITICAL) |
 
+The wizard checks word boundaries for ASCII preset terms, including `C++` and `.NET`.
+For example, `REST` matches “REST APIs” but skips “interested”.
+Only the wizard lets three- and four-letter terms match a plural `s` or a version
+number, as in `LLMs` and `GPT4`. Exclusion filters do not expand these suffixes.
+
 ## Terminal Icons
 
 The `display.icon_style` setting controls icons printed to the terminal:
@@ -499,6 +504,12 @@ For OpenAI-compatible gateways, Horizon sends `temperature` by default. If a new
 
 ## Information Sources
 
+> **OSS Insight has shut down.** The [service closed on December 4, 2026](https://ossinsight.io/blog/ossinsight-is-shutting-down)
+> and its API returns `410 Gone`. The setup wizard omits it from new configs.
+> Remove `sources.ossinsight` from older configs; Horizon ignores it and warns
+> if it is enabled. To follow trending repositories, add a `{"type": "trending"}`
+> entry to [`sources.github`](#github). The charts and filters differ from OSS Insight.
+
 All sources are configured under the top-level `sources` key in `config.json`.
 Source entries also accept `profile`:
 
@@ -509,9 +520,9 @@ Source entries also accept `profile`:
 | `["tech-news", "finance-news"]` | Let AI choose one profile from this candidate list |
 
 An unknown profile ID is an error. For nested sources, set the field on the
-item-producing entry, such as an RSS feed, Reddit subreddit or user, Telegram
-channel, Bluesky user or keyword query, Mastodon account or hashtag, or OpenBB
-watchlist. See
+item-producing entry, such as an RSS feed, Reddit subreddit or user, Zhihu
+hot list or search, Telegram channel, Bluesky user or keyword query, Mastodon
+account or hashtag, or OpenBB watchlist. See
 [Source Routing](profiles.md#source-routing) for validation and fallback rules.
 
 ### GitHub
@@ -591,19 +602,30 @@ Trending items are snapshots of the live chart: item ids are date-scoped (`githu
 
 ### Reddit
 
-Horizon requests Reddit listings without signing in. Reddit may redirect visitors to login or block requests even for public communities. If a listing fails, check the reported `r/` or `u/` entry: a login redirect followed by JSON 403 and RSS 404 indicates that anonymous access failed, not necessarily that the subreddit is missing. Check the name and public visibility, or disable the affected source if access remains unavailable.
+[Redlisten](https://redlisten.com/docs) is an optional third-party data service
+for public Reddit posts and comments. No browser or personal Reddit login is
+required. With a key, existing subscriptions use Redlisten first, without
+changing the editorial scoring or profile rules.
+
+1. Get a key at [app.redlisten.com](https://app.redlisten.com/).
+2. Add `REDLISTEN_KEY=your_key` to `.env` (or the server environment). For the
+   example GitHub Actions workflow, add a repository secret named `REDLISTEN_KEY`.
+3. Configure `sources.reddit` in `data/config.json`. Each target can specify
+   `enabled`, `category`, `profile` and `fetch_limit`. Use bare community and
+   user names without `r/` or `u/`.
 
 ```json
 {
   "sources": {
     "reddit": {
       "enabled": true,
-      "fetch_comments": 5,
+      "provider": "auto",
+      "fetch_comments": 3,
       "subreddits": [
         {
           "subreddit": "MachineLearning",
           "sort": "hot",
-          "fetch_limit": 25,
+          "fetch_limit": 5,
           "min_score": 10,
           "category": "ai-ml"
         }
@@ -612,14 +634,77 @@ Horizon requests Reddit listings without signing in. Reddit may redirect visitor
         {
           "username": "spez",
           "sort": "new",
-          "fetch_limit": 10,
+          "fetch_limit": 5,
           "category": "social"
         }
+      ],
+      "keywords": [
+        {"query": "AI Agent", "fetch_limit": 5, "min_score": 0, "profile": "tech-news"}
       ]
     }
   }
 }
 ```
+
+`provider` selects the transport:
+
+- `auto` (default): prefer Redlisten. With no key, or after a transient network
+  or server error persists through one retry, try anonymous access for that
+  subreddit or user. Keyword searches require Redlisten and have no fallback.
+- `redlisten`: never contact Reddit directly. Missing credentials are reported
+  as a source failure.
+- `anonymous`: ignore Redlisten credentials. Public HTML/JSON access is best
+  effort; a login redirect or 403 is not evidence that the community is missing.
+
+Empty listings and posts filtered by time or score do not trigger another
+provider. Neither do credential errors, redirects, or exhausted rate limits.
+For a 401, check `REDLISTEN_KEY`. An exported value takes precedence over `.env`.
+
+`fetch_comments` keeps up to this many top-level comments per post (default
+`5`, `0` disables). Budget one request per listing plus one per qualifying
+post unless its comment count is zero. The example uses up to 18 requests per
+run before retries, or 540 over 30 daily runs. The provider also meters posts
+and comments returned, including those later filtered locally. Lower
+`fetch_limit` or turn off comments to conserve quota. The scraper takes one
+page per target; plan limits may shorten it.
+
+### Zhihu
+
+Create an Access Secret on the [Zhihu Open Platform](https://developer.zhihu.com/profile).
+Set `ZHIHU_ACCESS_SECRET` in `.env` or the process environment. For the sample
+GitHub Actions workflow, use a repository secret with the same name. No browser
+or login cookies are required.
+
+`sources.zhihu` is a list, empty by default. The example configuration disables
+both entries. Enable the ones you need or add entries like these:
+
+```json
+{
+  "sources": {
+    "zhihu": [
+      {"type": "hot_list", "fetch_limit": 10, "category": "trending"},
+      {"type": "search", "query": "AI Agent", "fetch_limit": 10, "min_votes": 0, "fetch_comments": 3, "profile": "tech-news"}
+    ]
+  }
+}
+```
+
+Each entry accepts `enabled` (default `true`), `category` and `profile`.
+
+- `hot_list` takes 1–30 entries (default 10). The API supplies no publication
+  dates. Horizon treats the chart as a snapshot, not as articles published
+  within `--hours`. A topic can appear again the next UTC day.
+- `search` requires a nonblank `query`. `fetch_limit` is 1–10 (default 10),
+  **before** filtering by the collection window and `min_votes` (default 0).
+  Results are relevance-ranked, so older results can leave an empty window.
+  `fetch_comments` keeps up to 3 featured comments by default; `0` disables
+  comments. These come with the search results, without extra requests.
+
+Horizon checks the account's remaining allowances once per run and skips
+requests without confirmed quota. The hot list and each distinct query use
+one call each, even if repeated across profiles. Different queries consume
+the search allowance in configuration order. Quota reporting can lag; avoid
+overlapping runs with the same key and check your account's billing settings.
 
 ### Telegram
 
@@ -852,10 +937,6 @@ uv pip install --only-binary=:all: openbb openbb-benzinga
 
 OpenBB provider credentials are handled by the OpenBB SDK itself, using its own environment variables or user settings. Horizon does not pass those secrets through the active config file.
 
-### OSS Insight (Removed)
-
-OSS Insight [shut down on December 4, 2026](https://ossinsight.io/blog/ossinsight-is-shutting-down), and `api.ossinsight.io` now returns `410 Gone`. The OSS Insight source has been removed. Existing configs that still contain a `sources.ossinsight` section continue to load, but the section is ignored; if it is enabled, Horizon prints a warning on each run. Remove the section from your config to silence it.
-
 ## Filtering
 
 Score filtering is configured under `processing.profile_settings` in the runtime
@@ -863,18 +944,64 @@ configuration. Each profile can use a different `threshold`; set it to `null` or
 omit that profile's settings to disable score filtering. See [Processing
 Profiles](profiles.md#filtering) and [Scoring](scoring.md).
 
-The runtime `collection` section controls the fetch window and contains only
-`time_window_hours`:
+The runtime `collection` section controls the fetch window and optional
+pre-scoring exclusions. Put rules for every profile in `collection.filters`
+and additional rules for one profile in `processing.profile_settings.<id>.filters`.
+Omitted or empty filters leave existing behavior unchanged.
 
 ```json
 {
   "collection": {
-    "time_window_hours": 24
+    "time_window_hours": 24,
+    "filters": {
+      "exclude_keywords": ["giveaway", "抽奖"],
+      "exclude_domains": ["spam.example"],
+      "exclude_authors": ["@promo"]
+    }
+  },
+  "processing": {
+    "profile_settings": {
+      "tech-news": {
+        "threshold": 7,
+        "filters": {"exclude_keywords": ["Bitcoin", "NFT"]}
+      }
+    }
   }
 }
 ```
 
 - `time_window_hours`: Fetch content from last N hours
+- `filters.exclude_keywords`: Drop items whose title or body contains any of
+  these keywords
+- `filters.exclude_domains`: Drop items whose URL host — or a string
+  `metadata.external_url` / `metadata.card_url` — is this domain or a subdomain.
+  Configured values are normalized (scheme, path, port, leading `www.` / `.`,
+  lowercase). `spam.com` matches `sub.spam.com` but not `notspam.com`.
+  Internationalized domains match in either Unicode or Punycode form, such as
+  `bücher.example` and `xn--bcher-kva.example`.
+- `filters.exclude_authors`: Drop items whose author matches exactly after
+  case-folding and stripping a leading `@`. For Bluesky, Mastodon, and Twitter,
+  use the display name or the handle, such as `@alice.example.com`,
+  `@alice@mastodon.social`, or `@alice`
+
+Any matching rule excludes the item. A profile cannot override a global exclusion.
+In this example, a Bitcoin story can still appear in `finance-news`.
+
+- Global rules run on each fetched item **before** cross-source deduplication.
+  The same applies to profile rules when a source is pinned to one profile.
+  Muting one author leaves other authors' coverage of a shared link intact.
+- For `auto`, omitted routes and candidate lists, the profile is known only
+  **after** classification. Its rules check the merged title, content, primary
+  author and links. A match drops the whole story before scoring. Classification
+  can still cost tokens. Use global rules to remove a contributor before merging.
+
+Keywords ignore case. An ASCII keyword or phrase matches literally
+when neither adjacent character is an ASCII letter, digit, or underscore.
+For example, `ai` matches `AI-powered` and `新AI技術` but skips `said` and
+`email`. The same rule covers punctuation in keywords such as `c++` and
+`.net`. Keywords containing any non-ASCII character match as substrings.
+Unlike setup suggestions, excluding `GPT` does not exclude `GPT4`, and
+excluding `API` does not exclude `APIs`. List each variant you want to mute.
 
 The CLI dates each digest by the UTC day when collection starts, even if
 processing finishes after midnight. Runs that start on the same UTC day
@@ -936,7 +1063,7 @@ items that can appear in the final digest.
 Group matching uses the source category stored in `ContentItem.metadata.category`.
 All source types support a `category` field: `sources.rss[].category`,
 `sources.github[].category`, `sources.hackernews.category`,
-`sources.reddit.subreddits[].category`, `sources.reddit.users[].category`,
+`sources.reddit.subreddits[].category`, `sources.reddit.users[].category`, `sources.zhihu[].category`,
 `sources.telegram.channels[].category`, `sources.twitter.category`,
 `sources.bluesky.users[].category`, `sources.bluesky.keywords[].category`,
 `sources.mastodon.accounts[].category`, `sources.mastodon.hashtags[].category`,
